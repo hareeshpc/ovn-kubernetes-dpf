@@ -1,0 +1,282 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceConfiguration
+metadata:
+  name: hbn
+  namespace: dpf-operator-system
+spec:
+  deploymentServiceName: "hbn"
+  serviceConfiguration:
+    serviceDaemonSet:
+      annotations:
+        k8s.v1.cni.cncf.io/networks: |-
+          [
+          {"name": "iprequest", "interface": "ip_lo", "cni-args": {"poolNames": ["loopback"], "poolType": "cidrpool"}},
+          {"name": "iprequest", "interface": "ip_ovnk", "cni-args": {"poolNames": ["host-pool"], "poolType": "ippool", "allocateIPWithIndex": 4}},
+          {"name": "iprequest", "interface": "ip_vtep", "cni-args": {"poolNames": ["vtep-pool"], "poolType": "cidrpool", "allocateDefaultGateway": true}}
+          ]
+    helmChart:
+      values:
+        configuration:
+          perDPUValuesYAML: |
+            - hostnamePattern: "*"
+              values:
+                bgp_peer_group: hbn
+                internal_vlan: 120
+                internal_l2_vni: 10120
+                internal_vrf: cluster_tmm_int
+                internal_l3_vni: 100120
+                internal_route_leak_prefix: "10.0.120.0/24"
+                tmm_ext_vrf: tmm_ext
+                tmm_ext_l3_vni: 100220
+                border_l3_vni: 100300
+            - hostnamePattern: "$WORKER1_HOSTNAME*"
+              values:
+                bgp_autonomous_system: 65101
+                host_peer_ip: "10.0.120.3/32"
+            - hostnamePattern: "$WORKER2_HOSTNAME*"
+              values:
+                bgp_autonomous_system: 65201
+                host_peer_ip: "10.0.120.11/32"
+          startupYAMLJ2: |
+            {% set OVNK_LAST_OCTET = ipaddresses.ip_ovnk.ip.split(".")[3] | int %}
+            {% set TMM_EXT_LAST_OCTET = ((OVNK_LAST_OCTET // 8) * 8) + 1 %}
+            {% set TMM_EXT_CIDR = "20.20.20." ~ TMM_EXT_LAST_OCTET ~ "/24" %}
+            {% set TMM_INT_ECMP_NEXTHOPS = ["10.0.120.4", "10.0.120.12"] %}
+            - header:
+                model: BLUEFIELD
+                nvue-api-version: nvue_v1
+                rev-id: 1.0
+                version: HBN 2.4.0
+            - set:
+                bridge:
+                  domain:
+                    br_default:
+                      encap: 802.1Q
+                      type: vlan-aware
+                      vlan:
+                        {{ config.internal_vlan }}:
+                          vni:
+                            {{ config.internal_l2_vni }}:
+                              flooding:
+                                enable: auto
+                              mac-learning: off
+                evpn:
+                  enable: on
+                interface:
+                  lo:
+                    ip:
+                      address:
+                        {{ ipaddresses.ip_lo.ip }}/32: {}
+                    type: loopback
+                  p0_if,p1_if,ovnk_if:
+                    type: swp
+                    link:
+                      mtu: 9000
+                  ovnk_if:
+                    bridge:
+                      domain:
+                        br_default:
+                          access: {{ config.internal_vlan }}
+                  vlan{{ config.internal_vlan }}:
+                    base-interface: br_default
+                    ip:
+                      address:
+                        {{ ipaddresses.ip_ovnk.ip }}/24: {}
+                      vrr:
+                        enable: on
+                        address:
+                          10.0.120.1/24: {}
+                      ipv4:
+                        forward: on
+                      ipv6:
+                        forward: on
+                      vrf: {{ config.internal_vrf }}
+                    link:
+                      mtu: 9000
+                    type: svi
+                    vlan: {{ config.internal_vlan }}
+                  vtep_if:
+                    ip:
+                      address:
+                        {{ ipaddresses.ip_vtep.cidr }}: {}
+                    type: swp
+                    link:
+                      mtu: 9000
+                  tmm_ext_if:
+                    ip:
+                      address:
+                        {{ TMM_EXT_CIDR }}: {}
+                      ipv4:
+                        forward: on
+                      ipv6:
+                        forward: on
+                      vrf: {{ config.tmm_ext_vrf }}
+                    type: swp
+                    link:
+                      mtu: 9000
+                router:
+                  policy:
+                    prefix-list:
+                      TMM-INTERNAL-RETURN:
+                        type: ipv4
+                        rule:
+                          10:
+                            action: permit
+                            match:
+                              {{ config.internal_route_leak_prefix }}: {}
+                    route-map:
+                      TMM-INTERNAL-RETURN:
+                        rule:
+                          10:
+                            action:
+                              permit: {}
+                            match:
+                              type: ipv4
+                              ip-prefix-list: TMM-INTERNAL-RETURN
+                  bgp:
+                    autonomous-system: {{ config.bgp_autonomous_system }}
+                    enable: on
+                    graceful-restart:
+                      mode: full
+                    router-id: {{ ipaddresses.ip_lo.ip }}
+                vrf:
+                  default:
+                    router:
+                      bgp:
+                        address-family:
+                          ipv4-unicast:
+                            enable: on
+                            # Limit the return leak to the host subnet. Importing
+                            # EVPN VTEP routes here can break fabric reachability.
+                            route-import:
+                              from-vrf:
+                                enable: on
+                                list:
+                                  {{ config.internal_vrf }}: {}
+                                route-map: TMM-INTERNAL-RETURN
+                            redistribute:
+                              connected:
+                                enable: on
+                              # The local DPU VTEP /31 is a static route through
+                              # vtep_if. Export it so the fabric has the return
+                              # route for Geneve packets sent to this DPU.
+                              static:
+                                enable: on
+                          ipv6-unicast:
+                            enable: on
+                            redistribute:
+                              connected:
+                                enable: on
+                        enable: on
+                        neighbor:
+                          p0_if:
+                            peer-group: {{ config.bgp_peer_group }}
+                            type: unnumbered
+                          p1_if:
+                            peer-group: {{ config.bgp_peer_group }}
+                            type: unnumbered
+                        path-selection:
+                          multipath:
+                            aspath-ignore: on
+                        peer-group:
+                          {{ config.bgp_peer_group }}:
+                            address-family:
+                              l2vpn-evpn:
+                                add-path-tx: off
+                                enable: on
+                            remote-as: external
+                      static:
+                        {{ ipaddresses.ip_vtep.cidr }}:
+                          via:
+                            vtep_if:
+                              type: interface
+                  {{ config.internal_vrf }}:
+                    evpn:
+                      enable: on
+                      vni:
+                        {{ config.internal_l3_vni }}: {}
+                    router:
+                      bgp:
+                        address-family:
+                          ipv4-unicast:
+                            enable: on
+                            # Use fabric routes (including management) instead
+                            # of the TMM default route for known destinations.
+                            route-import:
+                              from-vrf:
+                                enable: on
+                                list:
+                                  default: {}
+                            redistribute:
+                              connected:
+                                enable: on
+                            route-export:
+                              to-evpn:
+                                enable: on
+                          l2vpn-evpn:
+                            enable: on
+                        autonomous-system: {{ config.bgp_autonomous_system }}
+                        enable: on
+                        route-export:
+                          to-evpn:
+                            route-target:
+                              {{ config.bgp_autonomous_system }}:{{ config.internal_l3_vni }}: {}
+                        router-id: {{ ipaddresses.ip_lo.ip }}
+                      static:
+                        default:
+                          via:
+                            {% for TMM_INT_NEXTHOP in TMM_INT_ECMP_NEXTHOPS %}
+                            {{ TMM_INT_NEXTHOP }}:
+                              flag:
+                                onlink: {}
+                              interface: vlan{{ config.internal_vlan }}
+                              type: ipv4-address
+                            {% endfor %}
+                        {% for TMM_INT_NEXTHOP in TMM_INT_ECMP_NEXTHOPS %}
+                        {{ TMM_INT_NEXTHOP }}/32:
+                          via:
+                            vlan{{ config.internal_vlan }}: {}
+                        {% endfor %}
+                  {{ config.tmm_ext_vrf }}:
+                    evpn:
+                      enable: on
+                      vni:
+                        {{ config.tmm_ext_l3_vni }}: {}
+                    router:
+                      bgp:
+                        address-family:
+                          ipv4-unicast:
+                            enable: on
+                            redistribute:
+                              connected:
+                                enable: on
+                            route-export:
+                              to-evpn:
+                                enable: on
+                          l2vpn-evpn:
+                            enable: on
+                        autonomous-system: {{ config.bgp_autonomous_system }}
+                        enable: on
+                        route-export:
+                          to-evpn:
+                            route-target:
+                              {{ config.bgp_autonomous_system }}:{{ config.tmm_ext_l3_vni }}: {}
+                        route-import:
+                          from-evpn:
+                            route-target:
+                              ANY:{{ config.border_l3_vni }}: {}
+                              auto: {}
+                        router-id: {{ ipaddresses.ip_lo.ip }}
+  interfaces:
+    ## NOTE: Interfaces inside the HBN pod must have the `_if` suffix due to a naming convention in HBN.
+  - name: p0_if
+    network: mybrhbn
+  - name: p1_if
+    network: mybrhbn
+  - name: ovnk_if
+    network: mybrhbn
+  - name: vtep_if
+    network: mybrhbn
+  - name: tmm_ext_if
+    network: mybrhbn

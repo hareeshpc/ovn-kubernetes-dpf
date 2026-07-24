@@ -1,0 +1,30 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceConfiguration
+metadata:
+  name: ovn
+  namespace: dpf-operator-system
+spec:
+  deploymentServiceName: "ovn"
+  serviceConfiguration:
+    helmChart:
+      values:
+        k8sAPIServer: "https://$TARGETCLUSTER_API_SERVER_HOST:6443"
+        podNetwork: "$POD_NETWORK"
+        serviceNetwork: "$SERVICE_CIDR"
+        dpuManifests:
+          kubernetesSecretName: "ovn-dpu" # user needs to populate based on DPUServiceCredentialRequest
+          # target_cluster_node_cidr if defined else we use k8s_default_route/16
+          hostCIDR: "$TARGETCLUSTER_NODE_CIDR" # user needs to populate
+          ipam:
+            vtep:
+              cidr: 10.0.130.0/24
+              pool: vtep-pool
+              poolType: cidrpool
+              ipIndex: 1
+            hostInterface:
+              cidr: 10.0.120.0/24
+              pool: host-pool
+              poolType: ippool
+              ipIndex: 2 # takes .3 from the pool
+              brOVNIPIndex: 5

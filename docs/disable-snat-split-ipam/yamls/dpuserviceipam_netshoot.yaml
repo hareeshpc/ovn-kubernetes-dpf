@@ -1,0 +1,13 @@
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceIPAM
+metadata:
+  name: netshoot-ext-pool
+  namespace: dpf-operator-system
+spec:
+  ipv4Network:
+    network: "20.20.20.8/29"
+    prefixSize: 31
+    gatewayIndex: 1
+    excludeRanges:
+    - startIP: 20.20.20.8
+      endIP: 20.20.20.9

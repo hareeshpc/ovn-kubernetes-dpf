@@ -1,0 +1,22 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceIPAM
+metadata:
+  name: host-pool
+  namespace: dpf-operator-system
+spec:
+  ipv4Subnet:
+    subnet: "10.0.120.0/24"
+    gateway: "10.0.120.1"
+    perNodeIPCount: 8
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceIPAM
+metadata:
+  name: vtep-pool
+  namespace: dpf-operator-system
+spec:
+  ipv4Network:
+    network: "10.0.130.0/24"
+    gatewayIndex: 0
+    prefixSize: 31

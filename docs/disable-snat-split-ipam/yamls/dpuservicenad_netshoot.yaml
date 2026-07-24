@@ -1,0 +1,13 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceNAD
+metadata:
+  name: netshoot-external-nad
+  namespace: dpf-operator-system
+spec:
+  resourceType: sf
+  ipam: false
+  bridge: br-sfc
+  serviceMTU: 1500
+  chainedCNIs:
+    - type: rdma

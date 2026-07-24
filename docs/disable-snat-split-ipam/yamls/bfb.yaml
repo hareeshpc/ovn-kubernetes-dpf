@@ -1,0 +1,9 @@
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: BFB
+metadata:
+  name: "$BFB_NAME"
+  namespace: dpf-operator-system
+spec:
+  fileName: "$BFB_NAME.bfb"
+  url: "$BFB_URL"

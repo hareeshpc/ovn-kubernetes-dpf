@@ -1,0 +1,83 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUService
+metadata:
+  name: netshoot
+  namespace: dpf-operator-system
+spec:
+  serviceID: netshoot
+  security:
+    privileged: true
+  interfaces:
+    - tmm-int
+    - tmm-ext
+  helmChart:
+    source:
+      repoURL: oci://harbor.mellanox.com/cloud-orchestration-dev/hareesh
+      chart: netshoot-chart
+      version: "0.0.1"
+    values:
+      image:
+        repository: harbor.mellanox.com/cloud-orchestration-dev/hareesh/netshoot
+        pullPolicy: Always
+        tag: v0.0.1
+      serviceDaemonSet:
+        resources:
+          nvidia.com/bf_sf: 2
+        labels:
+          svc.dpu.nvidia.com/service: netshoot
+      securityContext:
+        runAsUser: 0
+        privileged: true
+      args:
+        - |
+          internal_if="${NETSHOOT_INTERNAL_IF:-tmm_int}"
+          external_if="${NETSHOOT_EXTERNAL_IF:-tmm_ext}"
+
+          while ! ip -4 -o addr show dev "${internal_if}" >/dev/null 2>&1; do
+            sleep 1
+          done
+          while ! ip link show dev "${external_if}" >/dev/null 2>&1; do
+            sleep 1
+          done
+
+          # Derive tmm_ext IP and gateway from tmm_int
+          # e.g. tmm_int 10.0.120.5 -> tmm_ext 20.20.20.5/24, gateway 20.20.20.1
+          internal_cidr="$(ip -4 -o addr show dev "${internal_if}" | awk '{print $4; exit}')"
+          internal_ip="${internal_cidr%/*}"
+          last_octet="$(printf '%s\n' "${internal_ip}" | awk -F. '{print $4}')"
+          ip link set dev "${external_if}" up
+          external_ip="20.20.20.${last_octet}"
+          ip addr replace "${external_ip}/24" dev "${external_if}"
+          external_gateway="$(printf '%s\n' "${last_octet}" | awk '{printf "20.20.20.%d", int($1 / 8) * 8 + 1}')"
+
+          sysctl -w net.ipv4.ip_forward=1 >/dev/null
+          sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null || true
+          sysctl -w "net.ipv4.conf.${internal_if}.rp_filter=0" >/dev/null || true
+          sysctl -w "net.ipv4.conf.${external_if}.rp_filter=0" >/dev/null || true
+
+          #ip route replace 11.0.2.0/24 via 10.0.120.2 dev "${internal_if}"
+          #ip route replace 11.0.3.0/24 via 10.0.120.10 dev "${internal_if}"
+          ip route replace default via "${external_gateway}" dev "${external_if}"
+
+          iptables -t nat -C POSTROUTING -o "${external_if}" -j SNAT --to-source "${external_ip}" 2>/dev/null || \
+            iptables -t nat -A POSTROUTING -o "${external_if}" -j SNAT --to-source "${external_ip}"
+          iptables -C FORWARD -i "${internal_if}" -o "${external_if}" -j ACCEPT 2>/dev/null || \
+            iptables -A FORWARD -i "${internal_if}" -o "${external_if}" -j ACCEPT
+          iptables -C FORWARD -i "${external_if}" -o "${internal_if}" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+            iptables -A FORWARD -i "${external_if}" -o "${internal_if}" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+          trap 'exit 0' TERM INT
+          sleep infinity & wait
+  serviceDaemonSet:
+    updateStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxUnavailable: 1
+    resources:
+      nvidia.com/bf_sf: 2
+    annotations:
+      svc.dpu.nvidia.com/service: netshoot
+      k8s.v1.cni.cncf.io/networks: '[{"interface":"tmm_int","cni-args":{"allocateIPWithIndex":3}}]'
+    labels:
+      svc.dpu.nvidia.com/service: netshoot

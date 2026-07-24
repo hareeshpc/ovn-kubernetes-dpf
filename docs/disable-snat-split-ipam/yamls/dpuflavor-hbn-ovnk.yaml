@@ -1,0 +1,218 @@
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUFlavor
+metadata:
+  name: linux-cloud-flavor
+  namespace: dpf-operator-system
+spec:
+  bfcfgParameters:
+  - UPDATE_ATF_UEFI=yes
+  - UPDATE_DPU_OS=yes
+  hostNetworkInterfaceConfigs:
+    - portNumber: 0
+      dhcp: true
+      mtu: 1500
+  configFiles:
+  - operation: override
+    path: /etc/mellanox/mlnx-bf.conf
+    permissions: "0644"
+    raw: |
+      ALLOW_SHARED_RQ="no"
+      IPSEC_FULL_OFFLOAD="no"
+      ENABLE_ESWITCH_MULTIPORT="yes"
+  - operation: override
+    path: /etc/mellanox/mlnx-ovs.conf
+    permissions: "0644"
+    raw: |
+      CREATE_OVS_BRIDGES="no"
+      OVS_DOCA="yes"
+  - operation: override
+    path: /etc/mellanox/mlnx-sf.conf
+    permissions: "0644"
+    raw: ""
+  grub:
+    kernelParameters:
+    - console=hvc0
+    - console=ttyAMA0
+    - earlycon=pl011,0x13010000
+    - fixrttc
+    - net.ifnames=0
+    - biosdevname=0
+    - iommu.passthrough=1
+    - cgroup_no_v1=net_prio,net_cls
+    - hugepagesz=2048kB
+    - hugepages=1024
+  nvconfig:
+  - device: '*'
+    parameters:
+    - PF_BAR2_ENABLE=0
+    - PER_PF_NUM_SF=1
+    - PF_TOTAL_SF=16
+    - PF_SF_BAR_SIZE=10
+    - INTERNAL_CPU_MODEL=1
+    - INTERNAL_CPU_OFFLOAD_ENGINE=0
+    - SRIOV_EN=1
+    - NUM_OF_VFS=8
+    - LAG_RESOURCE_ALLOCATION=1
+  ovs:
+    rawConfigScript: |
+      _ovs-vsctl() {
+        ovs-vsctl --no-wait --timeout 15 "$@"
+      }
+
+      #!/usr/bin/env bash
+      LOG_FILE="/var/log/dpf-ovs-install.log"
+      {
+      DEFERRED_SCRIPT="/opt/dpf/ovs-install-deferred.sh"
+      DEFERRED_SERVICE="/etc/systemd/system/dpf-ovs-install-deferred.service"
+      RAW_SCRIPT_DONE="/run/dpf-ovs-raw-script-complete"
+      DEFERRED_DONE="/run/dpf-ovs-install-done"
+      mkdir -p "$(dirname "${LOG_FILE}")" "$(dirname "${DEFERRED_SCRIPT}")"
+
+
+      echo "[DPF-OVS] OVS installation skipped: ovs_install_path is empty"
+
+      } 2>&1 | tee -a "${LOG_FILE}"
+
+      _ovs-vsctl set Open_vSwitch . other_config:doca-init=true
+      _ovs-vsctl set Open_vSwitch . other_config:dpdk-max-memzones=50000
+      _ovs-vsctl set Open_vSwitch . other_config:hw-offload=true
+      _ovs-vsctl set Open_vSwitch . other_config:pmd-quiet-idle=true
+      _ovs-vsctl set Open_vSwitch . other_config:max-idle=20000
+      _ovs-vsctl set Open_vSwitch . other_config:max-revalidator=5000
+      _ovs-vsctl set Open_vSwitch . other_config:doca-congestion-threshold=60
+      _ovs-vsctl set Open_vSwitch . other_config:hw-offload-ct-unidir-udp-enabled=true
+      _ovs-vsctl --if-exists del-br ovsbr1
+      _ovs-vsctl --if-exists del-br ovsbr2
+      _ovs-vsctl --may-exist add-br br-sfc
+      _ovs-vsctl set bridge br-sfc datapath_type=netdev
+      _ovs-vsctl set bridge br-sfc fail_mode=secure
+      _ovs-vsctl --may-exist add-br br-hbn
+      _ovs-vsctl set bridge br-hbn datapath_type=netdev
+      _ovs-vsctl set bridge br-hbn fail_mode=secure
+      _ovs-vsctl --may-exist add-port br-sfc p0
+      _ovs-vsctl set Interface p0 type=dpdk
+      _ovs-vsctl set Interface p0 mtu_request=9216
+      _ovs-vsctl set Port p0 external_ids:dpf-type=physical
+      _ovs-vsctl --may-exist add-port br-sfc p1
+      _ovs-vsctl set Interface p1 type=dpdk
+      _ovs-vsctl set Interface p1 mtu_request=9216
+      _ovs-vsctl set Port p1 external_ids:dpf-type=physical
+
+
+      # Activate DOCA for OVNK
+      _ovs-vsctl set Open_vSwitch . external-ids:ovn-bridge-datapath-type=netdev
+      # setup ovnkube managed bridge, br-dpu (this corresponds to br-ex on ovnk docs)
+      _ovs-vsctl --may-exist add-br br-dpu
+      _ovs-vsctl br-set-external-id br-dpu bridge-id br-dpu
+      _ovs-vsctl br-set-external-id br-dpu bridge-uplink pbrdputobrovn
+      _ovs-vsctl set bridge br-dpu datapath_type=netdev
+      _ovs-vsctl --may-exist add-port br-dpu pf0hpf
+      _ovs-vsctl set Interface pf0hpf mtu_request=9216
+      _ovs-vsctl set Interface pf0hpf type=dpdk
+
+      # Create OVS bridge (br-ovn) in between the SC managed bridge and OVNK
+      _ovs-vsctl --may-exist add-br br-ovn
+      _ovs-vsctl set bridge br-ovn datapath_type=netdev
+      _ovs-vsctl --may-exist add-port br-ovn pbrovntobrdpu
+      _ovs-vsctl --may-exist add-port br-dpu pbrdputobrovn
+
+      # Patch br-ovn and br-dpu together
+      _ovs-vsctl set Interface pbrovntobrdpu type=patch options:peer=pbrdputobrovn
+      _ovs-vsctl set Interface pbrdputobrovn type=patch options:peer=pbrovntobrdpu
+
+      # Create OVS bridge (br-vtep) to hold the VTEP IP
+      _ovs-vsctl --may-exist add-br br-vtep
+      _ovs-vsctl set bridge br-vtep datapath_type=netdev
+
+      echo -e "3tango\n3tango" | passwd root
+      # WA for linux-cloud: override dpf-comm-ch netplan so br-comm-ch uses
+      # oob_net0's MAC. Lab DHCP leases are keyed on the OOB MAC.
+      #
+      # CheckBridge only validates that br-comm-ch has an IP (and the right MTU);
+      # it will not re-DHCP a bridge that already holds a (wrong) lease, so it
+      # cannot recover the OOB-MAC-reserved address on its own. This partial runs
+      # from the raw OVS script, rewrites the netplan, and then applies it itself
+      # (pin MAC + re-DHCP) so the reserved lease is actually requested. It is
+      # independent of the deferred custom OVS package installation.
+      #
+      # NOTE: ${no_var} is intentional - bash on the DPU expands oob_mac at
+      # runtime. Jinja2 leaves "${oob_mac}" alone because it does not contain
+      # its own double-brace markers.
+      log_br_comm_ch() {
+        logger -t DPF-COMM-CH "$*"
+      }
+
+      if [ "${DPF_OVS_DEFERRED_CONFIG_ONLY:-0}" = "1" ]; then
+        log_br_comm_ch "deferred config-only run; skipping br-comm-ch netplan rewrite"
+      else
+        oob_mac=$(cat /sys/class/net/oob_net0/address)
+        br_mac=$(cat /sys/class/net/br-comm-ch/address 2>/dev/null || echo "<absent>")
+        br_ipv4=$(ip -4 -br addr show br-comm-ch 2>/dev/null | awk '{print $3}')
+        log_br_comm_ch "pre-state: oob_mac=${oob_mac} br_mac=${br_mac} br_ipv4=${br_ipv4:-<absent>}"
+
+        if [ ! -e /sys/class/net/pf0vf0 ]; then
+          log_br_comm_ch "WARNING: pf0vf0 is missing while writing br-comm-ch netplan"
+        fi
+
+        # Retire the base-image OOB netplan so oob_net0 stops claiming the OOB
+        # MAC via DHCP. br-comm-ch takes over that MAC below; leaving oob_net0
+        # active would make both interfaces DHCP with the same MAC and client-id
+        # and flap the lab lease. The forced netplan apply below re-applies config.
+        if [ -e /etc/netplan/98-oob-tmfifo.yaml ]; then
+          rm -f /etc/netplan/98-oob-tmfifo.yaml
+          log_br_comm_ch "removed /etc/netplan/98-oob-tmfifo.yaml to free the OOB MAC"
+        fi
+
+        cat <<EOF > /etc/netplan/99-dpf-comm-ch.yaml
+      network:
+          renderer: networkd
+          version: 2
+          ethernets:
+            pf0vf0:
+              mtu: 1500
+          bridges:
+            br-comm-ch:
+              macaddress: ${oob_mac}
+              dhcp4: yes
+              dhcp-identifier: mac
+              mtu: 1500
+              interfaces:
+                - pf0vf0
+      EOF
+        log_br_comm_ch "wrote /etc/netplan/99-dpf-comm-ch.yaml with macaddress=${oob_mac}"
+
+        # By the time this runs br-comm-ch is usually already up with a DHCP lease
+        # (see pre-state above): the DPF provisioner brings the bridge up under an
+        # auto-assigned MAC and a DUID client-id before this netplan exists, so the
+        # lab DHCP server hands out a dynamic-pool address instead of the OOB-MAC
+        # reserved one. Neither netplan nor CheckBridge re-DHCPs a bridge that already
+        # has an address, so the reserved lease is never requested and jinx cannot
+        # reach the DPU at its expected IP. Force the new config in: pin the OOB MAC,
+        # drop the stale lease, and re-DHCP so the request carries the OOB MAC and the
+        # mac client-id. Skipped once the bridge already uses the OOB MAC (idempotent).
+        if [ -e /sys/class/net/br-comm-ch ]; then
+          if [ "${br_mac}" != "${oob_mac}" ]; then
+            log_br_comm_ch "br-comm-ch MAC ${br_mac} != oob ${oob_mac}; forcing OOB MAC and re-DHCP"
+            ip -4 addr flush dev br-comm-ch \
+              || log_br_comm_ch "WARNING: failed to flush br-comm-ch address"
+            ip link set dev br-comm-ch address "${oob_mac}" \
+              || log_br_comm_ch "WARNING: failed to set br-comm-ch MAC to ${oob_mac}"
+            netplan apply || true
+
+            # Bounded wait so the bridge is ready before the raw script signals
+            # completion and the deferred OVS install proceeds.
+            new_ipv4=""
+            for _ in $(seq 1 15); do
+              new_ipv4=$(ip -4 -br addr show br-comm-ch 2>/dev/null | awk '{print $3}')
+              [ -n "${new_ipv4}" ] && break
+              sleep 2
+            done
+            log_br_comm_ch "post-apply: br_mac=$(cat /sys/class/net/br-comm-ch/address 2>/dev/null) br_ipv4=${new_ipv4:-<absent>}"
+          else
+            log_br_comm_ch "br-comm-ch already uses oob mac ${oob_mac}; no re-apply needed"
+          fi
+        fi
+      fi
+
+      # Signal deferred tasks that the DPF raw OVS script reached its final line.
+      touch /run/dpf-ovs-raw-script-complete

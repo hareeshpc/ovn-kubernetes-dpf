@@ -1,0 +1,79 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUDeployment
+metadata:
+  name: ovn-hbn
+  namespace: dpf-operator-system
+spec:
+  dpus:
+    bfb: "$BFB_NAME"
+    flavor: linux-cloud-flavor
+    dpuSets:
+    - nameSuffix: "dpuset1"
+      dpuAnnotations:
+        noderesources.dpu.nvidia.com/nodesriovdevicepluginconfig: "$WORKLOADS_SRIOV_DP_RESOURCE_NAME-device-plugin-config"
+      dpuNodeSelector:
+        matchLabels:
+          feature.node.kubernetes.io/dpu-enabled: "true"
+    nodeEffect:
+      drain: true
+    dpuSetStrategy:
+      type: RollingUpdate
+  services:
+    ovn:
+      serviceTemplate: ovn
+      serviceConfiguration: ovn
+    hbn:
+      serviceTemplate: hbn
+      serviceConfiguration: hbn
+  serviceChains:
+    switches:
+      - ports:
+        - serviceInterface:
+            matchLabels:
+              uplink: p0
+        - service:
+            name: hbn
+            interface: p0_if
+      - ports:
+        - serviceInterface:
+            matchLabels:
+              uplink: p1
+        - service:
+            name: hbn
+            interface: p1_if
+      - ports:
+        - serviceInterface:
+            matchLabels:
+              port: ovn
+        - service:
+            name: hbn
+            interface: ovnk_if
+        - serviceInterface:
+            matchLabels:
+              svc.dpu.nvidia.com/service: netshoot
+              svc.dpu.nvidia.com/interface: tmm_int
+            ipam:
+              matchLabels:
+                dpu.nvidia.com/dpuserviceipam-name: host-pool
+                dpu.nvidia.com/dpuserviceipam-namespace: dpf-operator-system
+      - ports:
+        - service:
+            name: hbn
+            interface: tmm_ext_if
+        - serviceInterface:
+            matchLabels:
+              svc.dpu.nvidia.com/service: netshoot
+              svc.dpu.nvidia.com/interface: tmm_ext
+            # TODO: Re-enable when tmm_ext IPAM is managed by DPF.
+            # ipam:
+            #   matchLabels:
+            #     dpu.nvidia.com/dpuserviceipam-name: netshoot-ext-pool
+            #     dpu.nvidia.com/dpuserviceipam-namespace: dpf-operator-system
+      - ports:
+        - serviceInterface:
+            matchLabels:
+              port: vtep
+        - service:
+            name: hbn
+            interface: vtep_if

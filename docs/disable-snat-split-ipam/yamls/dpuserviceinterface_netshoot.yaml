@@ -1,0 +1,52 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceInterface
+metadata:
+  name: tmm-int
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        matchExpressions:
+          - key: kubernetes.io/os
+            operator: In
+            values:
+              - linux
+      template:
+        metadata:
+          labels:
+            svc.dpu.nvidia.com/service: netshoot
+            svc.dpu.nvidia.com/interface: tmm_int
+        spec:
+          interfaceType: service
+          service:
+            interfaceName: tmm_int
+            serviceID: netshoot
+            network: dpf-operator-system/mybrsfc
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceInterface
+metadata:
+  name: tmm-ext
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        matchExpressions:
+          - key: kubernetes.io/os
+            operator: In
+            values:
+              - linux
+      template:
+        metadata:
+          labels:
+            svc.dpu.nvidia.com/service: netshoot
+            svc.dpu.nvidia.com/interface: tmm_ext
+        spec:
+          interfaceType: service
+          service:
+            interfaceName: tmm_ext
+            serviceID: netshoot
+            network: dpf-operator-system/netshoot-external-nad
